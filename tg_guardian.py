@@ -67,7 +67,7 @@ def validate_config(config: dict[str, Any]) -> None:
         checkin = channel.get("checkin", {})
         if not isinstance(checkin, dict):
             raise ValueError('checkin必须是对象')
-        if checkin.get('mode', 'send_text') not in {'send_text', 'button'}:
+        if checkin.get('mode', 'send_text') not in {'send_text', 'button', 'command_then_button'}:
             raise ValueError('未知签到动作')
         if checkin.get("enabled") and checkin.get("mode", "button") == "button":
             if not checkin.get("button_texts"):
@@ -82,6 +82,10 @@ def validate_config(config: dict[str, Any]) -> None:
                 parse_hhmm(slot)
             if checkin.get('mode') == 'send_text' and not str(checkin.get('command', '')).strip():
                 raise ValueError('发送消息签到需要填写消息内容')
+            if checkin.get('mode') == 'command_then_button':
+                for key in ('command', 'button_label'):
+                    if not isinstance(checkin.get(key), str) or not checkin[key].strip():
+                        raise ValueError('机器人菜单签到需要填写打开菜单的命令和完整按钮文字')
 
 
 def proxy_from_env() -> dict[str, Any] | None:
@@ -520,6 +524,32 @@ class Guardian:
     async def execute_checkin(self, entity: Any, checkin: dict[str, Any]) -> str:
         assert self.client is not None
         mode = str(checkin.get("mode", "button"))
+        if mode == 'command_then_button':
+            from telethon.tl.types import KeyboardButtonCallback
+
+            if not getattr(entity, 'bot', False):
+                raise ValueError('菜单按钮签到仅支持机器人私聊')
+            command = checkin['command'].strip()
+            label = checkin['button_label'].strip()
+            try:
+                async with self.client.conversation(entity) as conversation:
+                    sent = await conversation.send_message(command, parse_mode=None)
+                    async with asyncio.timeout(20):
+                        while True:
+                            message = await conversation.get_response(sent)
+                            if message.sender_id != entity.id:
+                                continue
+                            matches = [button for row in (message.buttons or []) for button in row
+                                       if isinstance(button.button, KeyboardButtonCallback)
+                                       and button.text.strip() == label]
+                            if len(matches) > 1:
+                                raise RuntimeError('回复中存在同名按钮，请确认机器人菜单')
+                            if matches:
+                                break
+                    await matches[0].click()
+                    return f'已点击“{label}”（消息 {message.id}）'
+            except TimeoutError:
+                raise RuntimeError('机器人菜单签到超时，请检查菜单命令和按钮文字') from None
         if mode == "send_text":
             command = str(checkin.get("command", "")).strip()
             if not command:

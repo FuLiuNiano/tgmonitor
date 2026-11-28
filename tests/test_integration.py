@@ -17,6 +17,37 @@ from tg_guardian import Guardian, validate_config
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_bot_menu_checkin_clicks_exact_callback_from_new_response(self):
+        class Callback:
+            pass
+
+        async def run():
+            bot = types.SimpleNamespace(bot=True, id=42)
+            sent = types.SimpleNamespace(id=10)
+            wrong = types.SimpleNamespace(text='签到记录', button=Callback(), click=AsyncMock())
+            link = types.SimpleNamespace(text='签到', button=object(), click=AsyncMock())
+            target = types.SimpleNamespace(text='签到', button=Callback(), click=AsyncMock())
+            conversation = AsyncMock()
+            conversation.__aenter__.return_value = conversation
+            conversation.send_message.return_value = sent
+            conversation.get_response.side_effect = [
+                types.SimpleNamespace(sender_id=42, buttons=[[wrong, link]]),
+                types.SimpleNamespace(sender_id=42, buttons=[[target]], id=12),
+            ]
+            guardian = object.__new__(Guardian)
+            guardian.client = types.SimpleNamespace(conversation=lambda peer: conversation)
+            settings = {'mode': 'command_then_button', 'command': '/setup', 'button_label': '签到', 'times': ['09:00'], 'enabled': True}
+            validate_config({'channels': [{'chat': '42', 'checkin': settings}]})
+            with patch.dict('sys.modules', {'telethon.tl.types': types.SimpleNamespace(KeyboardButtonCallback=Callback)}):
+                await guardian.execute_checkin(bot, settings)
+            conversation.send_message.assert_awaited_once_with('/setup', parse_mode=None)
+            self.assertEqual([call.args for call in conversation.get_response.await_args_list], [(sent,), (sent,)])
+            target.click.assert_awaited_once_with()
+            wrong.click.assert_not_awaited()
+            link.click.assert_not_awaited()
+
+        asyncio.run(run())
+
     def test_bot_discovery_private_checkin_and_daily_dedup(self):
         from datetime import datetime, timezone
         async def run():
