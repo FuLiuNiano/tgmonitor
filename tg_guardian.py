@@ -525,12 +525,14 @@ class Guardian:
         assert self.client is not None
         mode = str(checkin.get("mode", "button"))
         if mode == 'command_then_button':
-            from telethon.tl.types import KeyboardButtonCallback
+            from telethon.tl import types as telegram_types
 
             if not getattr(entity, 'bot', False):
                 raise ValueError('菜单按钮签到仅支持机器人私聊')
             command = checkin['command'].strip()
             label = checkin['button_label'].strip()
+            legacy_callback = getattr(telegram_types, 'KeyboardButtonCallback', ())
+            inline_callback = getattr(telegram_types, 'InlineButtonTypeCallback', ())
             try:
                 async with self.client.conversation(entity) as conversation:
                     sent = await conversation.send_message(command, parse_mode=None)
@@ -539,9 +541,13 @@ class Guardian:
                             message = await conversation.get_response(sent)
                             if message.sender_id != entity.id:
                                 continue
-                            matches = [button for row in (message.buttons or []) for button in row
-                                       if isinstance(button.button, KeyboardButtonCallback)
-                                       and button.text.strip() == label]
+                            matches = [
+                                button for row in (message.buttons or []) for button in row
+                                if button.text.strip() == label and (
+                                    isinstance(button.button, legacy_callback)
+                                    or isinstance(getattr(button.button, 'type', None), inline_callback)
+                                )
+                            ]
                             if len(matches) > 1:
                                 raise RuntimeError('回复中存在同名按钮，请确认机器人菜单')
                             if matches:

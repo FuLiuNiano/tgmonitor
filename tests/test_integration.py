@@ -21,12 +21,13 @@ class IntegrationTests(unittest.TestCase):
         class Callback:
             pass
 
-        async def run():
+        async def run(*, legacy):
             bot = types.SimpleNamespace(bot=True, id=42)
             sent = types.SimpleNamespace(id=10)
-            wrong = types.SimpleNamespace(text='签到记录', button=Callback(), click=AsyncMock())
-            link = types.SimpleNamespace(text='签到', button=object(), click=AsyncMock())
-            target = types.SimpleNamespace(text='签到', button=Callback(), click=AsyncMock())
+            callback = Callback() if legacy else types.SimpleNamespace(type=Callback())
+            wrong = types.SimpleNamespace(text='签到记录', button=callback, click=AsyncMock())
+            link = types.SimpleNamespace(text='签到', button=types.SimpleNamespace(type=object()), click=AsyncMock())
+            target = types.SimpleNamespace(text='签到', button=callback, click=AsyncMock())
             conversation = AsyncMock()
             conversation.__aenter__.return_value = conversation
             conversation.send_message.return_value = sent
@@ -38,7 +39,9 @@ class IntegrationTests(unittest.TestCase):
             guardian.client = types.SimpleNamespace(conversation=lambda peer: conversation)
             settings = {'mode': 'command_then_button', 'command': '/setup', 'button_label': '签到', 'times': ['09:00'], 'enabled': True}
             validate_config({'channels': [{'chat': '42', 'checkin': settings}]})
-            with patch.dict('sys.modules', {'telethon.tl.types': types.SimpleNamespace(KeyboardButtonCallback=Callback)}):
+            type_name = 'KeyboardButtonCallback' if legacy else 'InlineButtonTypeCallback'
+            telegram_tl = types.SimpleNamespace(types=types.SimpleNamespace(**{type_name: Callback}))
+            with patch.dict('sys.modules', {'telethon.tl': telegram_tl}):
                 await guardian.execute_checkin(bot, settings)
             conversation.send_message.assert_awaited_once_with('/setup', parse_mode=None)
             self.assertEqual([call.args for call in conversation.get_response.await_args_list], [(sent,), (sent,)])
@@ -46,7 +49,9 @@ class IntegrationTests(unittest.TestCase):
             wrong.click.assert_not_awaited()
             link.click.assert_not_awaited()
 
-        asyncio.run(run())
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                asyncio.run(run(legacy=legacy))
 
     def test_bot_discovery_private_checkin_and_daily_dedup(self):
         from datetime import datetime, timezone
