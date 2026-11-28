@@ -17,6 +17,29 @@ from tg_guardian import Guardian, validate_config
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_forward_to_saved_messages_uses_independent_rules_and_deduplicates(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as folder:
+                rule = {'chat': '123', 'enabled': False, 'forward': {
+                    'enabled': True, 'keywords': ['补货 优惠'], 'hashtags': ['#库存']}}
+                config = {'channels': [rule]}
+                validate_config(config)
+                guardian = Guardian(config, Path(folder) / 'config.json')
+                forward = AsyncMock()
+                guardian.client = types.SimpleNamespace(forward_messages=forward)
+                guardian.channel_by_id[123] = rule
+                try:
+                    for index, body in enumerate(['#库存不足', '补货', '#库存', '优惠补货 #库存', '优惠补货']):
+                        event = types.SimpleNamespace(chat_id=123, id=index, raw_text=body, out=False, message=object())
+                        await asyncio.gather(guardian.handle_message(event, 'new'), guardian.handle_message(event, 'new'))
+                        await guardian.handle_message(event, 'edited')
+                    self.assertEqual(forward.await_count, 3)
+                    self.assertTrue(all(call.args[0] == 'me' for call in forward.await_args_list))
+                finally:
+                    guardian.store.close()
+
+        asyncio.run(run())
+
     def test_bot_menu_checkin_clicks_exact_callback_from_new_response(self):
         class Callback:
             pass

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, time
 from typing import Iterable
 
@@ -34,6 +35,16 @@ def match_keyword_rules(text: str, rules: Iterable[str]) -> list[str]:
             if all(term in folded for term in key):
                 found.append(' '.join(terms))
     return found
+
+
+HASHTAG = re.compile(r'(?<![\w#])#\w+')
+
+
+def matches_forward_rule(text: str, rule: dict) -> bool:
+    if match_keyword_rules(text, rule.get('keywords', [])):
+        return True
+    tags = {tag.strip().casefold() for tag in rule.get('hashtags', [])}
+    return any(match.group().casefold() in tags for match in HASHTAG.finditer(text))
 
 
 def parse_hhmm(value: str) -> time:

@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from zoneinfo import ZoneInfo
 
-from core import match_keyword_rules, match_keywords, message_link, schedule_is_due
+from core import HASHTAG, match_keyword_rules, match_keywords, matches_forward_rule, message_link, schedule_is_due
 from qq_notify import send_qq_private_message
 from email_notify import validate_email_config
 
@@ -64,6 +64,17 @@ def validate_config(config: dict[str, Any]) -> None:
     for index, channel in enumerate(channels, start=1):
         if not isinstance(channel, dict) or not channel.get("chat"):
             raise ValueError(f"channels[{index}] 缺少 chat。")
+        forward = channel.get('forward', {})
+        if not isinstance(forward, dict) or not isinstance(forward.get('enabled', False), bool):
+            raise ValueError('收藏夹转发配置无效')
+        for field in ('keywords', 'hashtags'):
+            values = forward.get(field, [])
+            if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
+                raise ValueError('转发关键词和标签必须逐行填写')
+        if any(not HASHTAG.fullmatch(tag.strip()) for tag in forward.get('hashtags', [])):
+            raise ValueError('转发标签必须以 # 开头，每行一个标签')
+        if forward.get('enabled') and not (forward.get('keywords') or forward.get('hashtags')):
+            raise ValueError('开启收藏夹转发前请填写至少一个关键词或标签')
         checkin = channel.get("checkin", {})
         if not isinstance(checkin, dict):
             raise ValueError('checkin必须是对象')
@@ -222,6 +233,7 @@ class Guardian:
         if not state_db.is_absolute():
             state_db = config_path.parent / state_db
         self.store = Store(state_db)
+        self.forwarding: set[str] = set()
         self.data_dir = state_db.parent
         self.catalog_path = self.data_dir / "channel_catalog.json"
         self.status_path = self.data_dir / "status.json"
@@ -382,9 +394,14 @@ class Guardian:
         if event.out:
             return
         channel = self.channel_by_id.get(int(event.chat_id))
-        if not channel or channel.get("enabled", True) is False:
+        if not channel:
             return
         text = event.raw_text or ""
+        forward = channel.get('forward', {})
+        if kind == 'new' and forward.get('enabled') and matches_forward_rule(text, forward):
+            await self.forward_to_saved_messages(event)
+        if channel.get("enabled", True) is False:
+            return
         keywords = match_keyword_rules(text, channel.get("keywords", []))
         if not keywords:
             return
@@ -418,6 +435,21 @@ class Guardian:
         self.store.remember_alert(fingerprint)
         self.last_alert_at[cooldown_key] = now_monotonic
         LOG.info("关键词命中：%s / %s", title, ",".join(keywords))
+
+    async def forward_to_saved_messages(self, event: Any) -> None:
+        assert self.client is not None
+        key = f'forward:saved:{event.chat_id}:{event.id}'
+        if key in self.forwarding or self.store.alert_seen(key):
+            return
+        self.forwarding.add(key)
+        try:
+            await self.client.forward_messages('me', event.message)
+            self.store.remember_alert(key)
+            LOG.info('原消息已转发到收藏夹：%s / %s', event.chat_id, event.id)
+        except Exception as exc:
+            LOG.warning('收藏夹转发失败：%s / %s (%s)', event.chat_id, event.id, type(exc).__name__)
+        finally:
+            self.forwarding.discard(key)
 
     async def notify(self, title: str, body: str, force: bool = False, qq: bool = False) -> bool:
         assert self.client is not None
