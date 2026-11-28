@@ -17,6 +17,36 @@ from tg_guardian import Guardian, validate_config
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_bot_discovery_private_checkin_and_daily_dedup(self):
+        from datetime import datetime, timezone
+        async def run():
+            bot = types.SimpleNamespace(id=42, username='example_test_bot', bot=True)
+            person = types.SimpleNamespace(id=43, username='example_person', bot=False)
+            async def dialogs():
+                for entity in (bot, person):
+                    yield types.SimpleNamespace(entity=entity, name='Test', is_channel=False, is_group=False)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'config.json'
+                rule = {'chat': '@example_test_bot', 'enabled': False, 'keywords': [], 'checkin': {'enabled': True, 'mode': 'send_text', 'times': ['09:00'], 'command': '/checkin'}}
+                config = {'channels': [rule]}
+                path.write_text(json.dumps(config), encoding='utf-8')
+                guardian = Guardian(config, path)
+                guardian.client = types.SimpleNamespace(iter_dialogs=dialogs, send_message=AsyncMock())
+                fake = types.SimpleNamespace(utils=types.SimpleNamespace(get_peer_id=lambda obj: obj.id))
+                try:
+                    with patch.dict('sys.modules', {'telethon': fake}):
+                        await guardian.refresh_channel_catalog()
+                    self.assertEqual(len(guardian.channel_catalog), 1)
+                    self.assertEqual(guardian.channel_catalog[0]['type'], 'bot')
+                    self.assertFalse(guardian.channel_catalog[0]['enabled'])
+                    now = datetime(2026, 1, 1, 9, tzinfo=timezone.utc)
+                    await guardian.maybe_checkin(rule, '09:00', now)
+                    await guardian.maybe_checkin(rule, '09:00', now)
+                    guardian.client.send_message.assert_awaited_once_with(bot, '/checkin', parse_mode=None)
+                finally:
+                    guardian.store.close()
+        asyncio.run(run())
+
     def test_grouped_keywords_notify_once_when_any_complete_line_matches(self):
         async def run():
             with tempfile.TemporaryDirectory() as folder:

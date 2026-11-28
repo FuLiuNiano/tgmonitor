@@ -268,7 +268,8 @@ class Guardian:
         catalog: list[dict[str, Any]] = []
         selected = {}
         async for dialog in self.client.iter_dialogs():
-            if not (getattr(dialog, "is_channel", False) or getattr(dialog, 'is_group', False)):
+            is_bot = bool(getattr(dialog.entity, 'bot', False))
+            if not (getattr(dialog, "is_channel", False) or getattr(dialog, 'is_group', False) or is_bot):
                 continue
             entity = dialog.entity
             entity_id = utils.get_peer_id(entity)
@@ -294,7 +295,7 @@ class Guardian:
                     "id": entity_id,
                     "name": (configured or {}).get("name") or dialog.name or ref,
                     "username": getattr(entity, "username", None),
-                    "type": "channel" if getattr(entity, "broadcast", False) else "supergroup",
+                    "type": "bot" if is_bot else ("channel" if getattr(entity, "broadcast", False) else "supergroup"),
                     "configured": configured is not None,
                     "enabled": bool((configured or {}).get("enabled", True)) if configured else False,
                     "keywords": list((configured or {}).get("keywords", [])),
